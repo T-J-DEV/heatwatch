@@ -23,3 +23,4 @@ nano town.json
 Set your town name, coordinates, IANA timezone and Celsius limit. Preview first, then choose start. The hidden webhook prompt sends a test. For operation after logout, run `sudo loginctl enable-linger "$USER"` (account-wide).
 
 Use `~/heatwatch/setup.sh` to check status, view logs or restart after edits. Stop disables autostart. Uninstall removes the service. Purge also deletes the local webhook and alert state; remove the folder separately to delete town settings and code.
+In BOM mode, `./setup.sh preview` and Discord alerts include the full weather summary and sampled daily extremes (not official daily maxima/minima). Use `./setup.sh raw > observations.json` to save the complete station response including metadata and history. Missing fields are shown as dashes, not zero.

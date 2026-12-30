@@ -5,3 +5,4 @@ reading.*
 town.json
 __pycache__/
 .env*
+observations.json

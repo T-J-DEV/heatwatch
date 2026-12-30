@@ -16,10 +16,11 @@ case ${1:-menu} in
  menu)
   printf '\nHeatWatch | %s\n' "$(pwd)"
   PS3='Choose a number: '
-  select choice in preview start status stop restart logs webhook test uninstall purge quit reading; do
+  select choice in preview start status stop restart logs webhook test uninstall purge quit reading raw; do
     case $choice in quit) exit;; '') continue;; *) bash setup.sh "$choice" || printf 'Action failed.\n';; esac
   done;;
  reading) read -rp "Local temperature °C (valid 30 minutes, blank clears): " value; python3 watch.py --reading "$value";;
+ raw) python3 watch.py --raw;;
  preview) python3 watch.py --preview;;
  webhook) configure;;
  test) python3 watch.py --test;;

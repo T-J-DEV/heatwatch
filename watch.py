@@ -50,6 +50,31 @@ def compare(rows, cfg, local):
                 break
     return state,'\n'.join(lines)
 
+def station_details(row, records, station):
+    def field(key, unit=''):
+        value=row.get(key)
+        return '—' if value in (None,'-','') else f'{value}{unit}'
+    f=field
+    lines=[
+        f"Humidity {f('rel_hum','%')} · Dew point {f('dewpt','°C')} · Delta T {f('delta_t','°C')}",
+        f"Wind {f('wind_dir')} {f('wind_spd_kmh',' km/h')} ({f('wind_spd_kt',' kt')}) · Gust {f('gust_kmh',' km/h')} ({f('gust_kt',' kt')})",
+        f"Rain since 9 am {f('rain_trace',' mm')} · Visibility {f('vis_km',' km')}",
+        f"Cloud {f('cloud')} ({f('cloud_oktas','/8')}) · Base {f('cloud_base_m',' m')} · Type {f('cloud_type')}",
+        f"Pressure {f('press',' hPa')} · MSL {f('press_msl',' hPa')} · QNH {f('press_qnh',' hPa')} · Trend {f('press_tend')}",
+        f"Weather {f('weather')} · Sea {f('sea_state')} · Swell {f('swell_dir_worded')} {f('swell_height',' m')} {f('swell_period',' s')}",
+    ]
+    day=str(row.get('local_date_time_full',''))[:8]
+    today=[r for r in records if day and str(r.get('local_date_time_full','')).startswith(day) and isinstance(r.get('air_temp'),(int,float))]
+    if today:
+        def extreme(fn):
+            r=fn(today,key=lambda x:x['air_temp'])
+            stamp=str(r['local_date_time_full'])
+            return f"{r['air_temp']}°C at {stamp[8:10]}:{stamp[10:12]}"
+        lines.append(f'Today’s sampled air temperatures · Low {extreme(min)} · High {extreme(max)}')
+    lines.append(f"WMO {row['wmo']} · — = not reported")
+    lines.append(f"<https://www.bom.gov.au/products/{station.split('.')[0]}/{station}.shtml>")
+    return lines
+
 def bom(cfg,local):
     station=cfg['bom_station']
     if not re.fullmatch(r'ID[A-Z]\d{5}\.\d{5}',station):
@@ -59,7 +84,12 @@ def bom(cfg,local):
     lines=[] if local is None else [f'Manual report: {local:g}°C']
     complete=False
     try:
-        row=request(url)['observations']['data'][0]
+        payload=request(url)
+        if '--raw' in sys.argv:
+            print(json.dumps(payload,indent=2))
+            raise SystemExit(0)
+        records=payload['observations']['data']
+        row=records[0]
         stamp=datetime.strptime(row['aifstime_utc']+'+0000','%Y%m%d%H%M%S%z')
         if not -120<=time.time()-stamp.timestamp()<=2700 or str(row['wmo'])!=station[-5:]:
             raise ValueError('Stale or mismatched observation')
@@ -73,6 +103,7 @@ def bom(cfg,local):
                 lines.append(f'{label}: {v}°C')
         hot |= any(v>cfg['limit'] for v in values)
         complete=len(values)==2
+        lines.extend(station_details(row,records,station))
     except (OSError,ValueError,KeyError,IndexError,TypeError):
         lines.append(f'BOM {station}: fresh observation unavailable')
     if not complete: lines.append('Incomplete data — no all-clear')
@@ -108,6 +139,7 @@ def main():
         if not rows: raise ValueError('No current estimates')
         state,detail=compare(rows,cfg,local_reading(cfg))
         detail='Open-Meteo estimates\n'+detail
+    if '--raw' in sys.argv: raise SystemExit('BOM feed unavailable or not configured')
     path=ROOT/'state.json'
     old=json.loads(path.read_text()) if path.exists() else {}
     prev=old.get('state') if old.get('town')==cfg else None
