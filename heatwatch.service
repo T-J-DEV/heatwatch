@@ -1,0 +1,8 @@
+[Unit]
+Description=HeatWatch Discord alerts
+[Service]
+ExecStart=/usr/bin/python3 %h/heatwatch/watch.py --loop
+Restart=on-failure
+RestartSec=60
+[Install]
+WantedBy=default.target

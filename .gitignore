@@ -1,0 +1,6 @@
+.webhook
+.hook.*
+state.*
+town.json
+__pycache__/
+.env*
