@@ -4,6 +4,12 @@ Discord alerts for air or feels-like temperatures above your limit. Checks [Open
 
 Use `~/heatwatch/setup.sh reading` to enter your own temperature for 30 minutes. This previews immediately; the running service checks it on its next cycle. A blank entry clears it. Local readings can raise an alert but never suppress a hotter estimate.
 
+## Bureau of Meteorology observations (Australia)
+
+Add `"bom_station": "IDN60801.94768"` to town.json (example only). Use the product and station code from your local BOM observation page filename without `.shtml`. Change it when moving; coordinates do not select a station. Run `./setup.sh preview` to confirm the name and timestamp. Restart if running.
+
+This mode uses only [Bureau of Meteorology](https://www.bom.gov.au/) station observations and any manual report, instead of models. No forecast warnings. Data older than 45 minutes, blocked feeds or missing temperatures cannot trigger an all-clear. A station may differ from your home.
+
 ## Ubuntu Server (Python 3.9+, systemd)
 
 ```sh

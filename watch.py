@@ -50,6 +50,34 @@ def compare(rows, cfg, local):
                 break
     return state,'\n'.join(lines)
 
+def bom(cfg,local):
+    station=cfg['bom_station']
+    if not re.fullmatch(r'ID[A-Z]\d{5}\.\d{5}',station):
+        raise ValueError('Invalid BOM station')
+    url=f"https://reg.bom.gov.au/fwo/{station.split('.')[0]}/{station}.json"
+    hot=local is not None and local>cfg['limit']
+    lines=[] if local is None else [f'Manual report: {local:g}°C']
+    complete=False
+    try:
+        row=request(url)['observations']['data'][0]
+        stamp=datetime.strptime(row['aifstime_utc']+'+0000','%Y%m%d%H%M%S%z')
+        if not -120<=time.time()-stamp.timestamp()<=2700 or str(row['wmo'])!=station[-5:]:
+            raise ValueError('Stale or mismatched observation')
+        clock=stamp.astimezone(ZoneInfo(cfg['timezone'])).strftime('%d %b %H:%M %Z')
+        lines.append(f"Bureau of Meteorology · {row['name']} · {clock}")
+        values=[]
+        for key,label in [('air_temp','Air'),('apparent_t','Feels like')]:
+            v=row.get(key)
+            if isinstance(v,(float,int)) and -100<v<100:
+                values.append(v)
+                lines.append(f'{label}: {v}°C')
+        hot |= any(v>cfg['limit'] for v in values)
+        complete=len(values)==2
+    except (OSError,ValueError,KeyError,IndexError,TypeError):
+        lines.append(f'BOM {station}: fresh observation unavailable')
+    if not complete: lines.append('Incomplete data — no all-clear')
+    return ('hot' if hot else 'cool' if complete else 'unknown'),'\n'.join(lines)
+
 def main():
     cfg=json.loads((ROOT/'town.json').read_text())
     if '--reading' in sys.argv:
@@ -63,24 +91,28 @@ def main():
             tmp.write_text(json.dumps(dict(value=temp,time=time.time(),town=cfg)))
             tmp.replace(READING)
         sys.argv.append('--preview')
-    fields='temperature_2m,apparent_temperature'
-    query=urlencode(dict(latitude=cfg['latitude'],longitude=cfg['longitude'],current=fields,hourly=fields,forecast_hours=25,timeformat='unixtime'),safe=',')
-    def fetch(label):
-        try:
-            row=request('https://api.open-meteo.com/v1/forecast?'+query+MODELS[label])
-            c=row['current']
-            if abs(time.time()-c['time'])<=2700 and all(math.isfinite(c[k]) for k in fields.split(',')) and row['hourly']['time']:
-                return row
-        except (OSError,ValueError,KeyError,TypeError): pass
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        rows={k:v for k,v in zip(MODELS,pool.map(fetch,MODELS)) if v}
-    if not rows: raise ValueError('No current estimates')
-    state,detail=compare(rows,cfg,local_reading(cfg))
+    if cfg.get('bom_station'):
+        state,detail=bom(cfg,local_reading(cfg))
+    else:
+        fields='temperature_2m,apparent_temperature'
+        query=urlencode(dict(latitude=cfg['latitude'],longitude=cfg['longitude'],current=fields,hourly=fields,forecast_hours=25,timeformat='unixtime'),safe=',')
+        def fetch(label):
+            try:
+                row=request('https://api.open-meteo.com/v1/forecast?'+query+MODELS[label])
+                c=row['current']
+                if abs(time.time()-c['time'])<=2700 and all(math.isfinite(c[k]) for k in fields.split(',')) and row['hourly']['time']:
+                    return row
+            except (OSError,ValueError,KeyError,TypeError): pass
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            rows={k:v for k,v in zip(MODELS,pool.map(fetch,MODELS)) if v}
+        if not rows: raise ValueError('No current estimates')
+        state,detail=compare(rows,cfg,local_reading(cfg))
+        detail='Open-Meteo estimates\n'+detail
     path=ROOT/'state.json'
     old=json.loads(path.read_text()) if path.exists() else {}
     prev=old.get('state') if old.get('town')==cfg else None
-    title={'unknown':'⚪ Incomplete estimates','hot':'🔴 Above limit','warning':'🟠 Heat approaching','cool':'🟢 Within limit'}[state]
-    text=f"{title} · {cfg['name']} · {cfg['limit']}°C limit\nOpen-Meteo estimates\n{detail}"
+    title={'unknown':'⚪ Incomplete weather data','hot':'🔴 Above limit','warning':'🟠 Heat approaching','cool':'🟢 Within limit'}[state]
+    text=f"{title} · {cfg['name']} · {cfg['limit']}°C limit\n{detail}"
     print(text,flush=True)
     if '--preview' in sys.argv: return
     hook=(sys.stdin.readline() if '--stdin' in sys.argv else (ROOT/'.webhook').read_text()).strip()

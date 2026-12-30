@@ -13,3 +13,18 @@ class Weather(unittest.TestCase):
             self.assertEqual(compare(rows,cfg,manual)[0],expected)
         del rows['GFS']
         self.assertEqual(compare(rows,cfg,None)[0],'unknown')
+    def test_bom(self):
+        from unittest.mock import patch
+        from watch import bom
+        cfg=dict(limit=25,timezone='UTC',bom_station='IDN60801.12345')
+        row=dict(wmo=12345,name='Test',aifstime_utc='19700101000000',air_temp=25,apparent_t=25)
+        with patch('watch.request',return_value={'observations':{'data':[row]}}), patch('watch.time.time',return_value=60) as clock:
+            self.assertEqual(bom(cfg,None)[0],'cool')
+            row['apparent_t']=26
+            self.assertEqual(bom(cfg,None)[0],'hot')
+            row['apparent_t']=None
+            self.assertEqual(bom(cfg,None)[0],'unknown')
+            row['air_temp']=30
+            self.assertEqual(bom(cfg,None)[0],'hot')
+            clock.return_value=3000
+            self.assertEqual(bom(cfg,None)[0],'unknown')
