@@ -89,6 +89,10 @@ def bom(cfg,local):
             print(json.dumps(payload,indent=2))
             raise SystemExit(0)
         records=payload['observations']['data']
+        if '--history' in sys.argv:
+            from history import charts
+            print(charts(records,cfg['timezone']))
+            raise SystemExit(0)
         row=records[0]
         stamp=datetime.strptime(row['aifstime_utc']+'+0000','%Y%m%d%H%M%S%z')
         if not -120<=time.time()-stamp.timestamp()<=2700 or str(row['wmo'])!=station[-5:]:
@@ -104,13 +108,36 @@ def bom(cfg,local):
         hot |= any(v>cfg['limit'] for v in values)
         complete=len(values)==2
         lines.extend(station_details(row,records,station))
+        if '--full' in sys.argv:
+            from history import charts
+            lines.append(charts(records,cfg['timezone']))
     except (OSError,ValueError,KeyError,IndexError,TypeError):
         lines.append(f'BOM {station}: fresh observation unavailable')
     if not complete: lines.append('Incomplete data — no all-clear')
     return ('hot' if hot else 'cool' if complete else 'unknown'),'\n'.join(lines)
 
+def sections(cfg, selected):
+    import importlib
+    def render(name):
+        try:
+            return importlib.import_module(name).report(cfg)
+        except Exception as error:
+            return f'{name}: unavailable ({type(error).__name__})'
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        print('\n\n'.join(pool.map(render, selected)))
+
+
 def main():
     cfg=json.loads((ROOT/'town.json').read_text())
+    import radar
+    if '--radar' in sys.argv:
+        return radar.snapshot(cfg)
+    modules={'--forecast':'outlook','--coast':'coast','--hazards':'hazards'}
+    for flag, name in modules.items():
+        if flag in sys.argv:
+            return sections(cfg,[name])
+    if '--history' in sys.argv and not cfg.get('bom_station'):
+        raise SystemExit('Configure bom_station in town.json for history')
     if '--reading' in sys.argv:
         value=sys.argv[2]
         if not value:
@@ -139,23 +166,40 @@ def main():
         if not rows: raise ValueError('No current estimates')
         state,detail=compare(rows,cfg,local_reading(cfg))
         detail='Open-Meteo estimates\n'+detail
+    if '--history' in sys.argv: raise SystemExit('Station history unavailable')
     if '--raw' in sys.argv: raise SystemExit('BOM feed unavailable or not configured')
     path=ROOT/'state.json'
     old=json.loads(path.read_text()) if path.exists() else {}
     prev=old.get('state') if old.get('town')==cfg else None
     title={'unknown':'⚪ Incomplete weather data','hot':'🔴 Above limit','warning':'🟠 Heat approaching','cool':'🟢 Within limit'}[state]
     text=f"{title} · {cfg['name']} · {cfg['limit']}°C limit\n{detail}"
+    text+='\n'+radar.link(cfg)
     print(text,flush=True)
+    if '--full' in sys.argv:
+        return sections(cfg, list(modules.values()))
     if '--preview' in sys.argv: return
     hook=(sys.stdin.readline() if '--stdin' in sys.argv else (ROOT/'.webhook').read_text()).strip()
     if not re.fullmatch(r'https://discord[.]com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+',hook): raise ValueError('Invalid webhook')
     test='--test' in sys.argv
-    if test or (state!=prev and (prev or state!='cool')):
-        result=request(hook+'?wait=true',{'content':('TEST · ' if test else '')+text,'allowed_mentions':{'parse':[]}})
+    previous_alert=old.get('hazard','') if old.get('town')==cfg else ''
+    hazard=previous_alert
+    if cfg.get('hazard_alerts') and not test:
+        try:
+            import hazards
+            update=hazards.alert(cfg)
+            if isinstance(update,str):
+                hazard=update.strip()
+        except Exception as error:
+            print('Hazard check failed:',type(error).__name__,file=sys.stderr)
+    changed=bool(hazard and hazard!=previous_alert)
+    if changed:
+        text=hazard+'\n'+text
+    if test or changed or (state!=prev and (prev or state!='cool')):
+        result=request(hook+'?wait=true',{'content':('TEST · ' if test else '')+text[:1850],'allowed_mentions':{'parse':[]}})
         if not result.get('id'): raise ValueError('Delivery not confirmed')
     if not test:
         tmp=path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(dict(town=cfg,state=state)))
+        tmp.write_text(json.dumps(dict(town=cfg,state=state,hazard=hazard)))
         tmp.replace(path)
 
 if __name__=='__main__':

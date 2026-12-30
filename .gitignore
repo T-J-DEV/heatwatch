@@ -6,3 +6,5 @@ town.json
 __pycache__/
 .env*
 observations.json
+radar.gif
+radar.tmp
