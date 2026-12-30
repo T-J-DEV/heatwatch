@@ -1,6 +1,8 @@
 # HeatWatch
 
-Discord alerts for air or feels-like temperatures above your limit. Checks [Open-Meteo](https://open-meteo.com/) every 15 minutes and reports changes, including a warning when the next hourly forecast exceeds your limit.
+Discord alerts for air or feels-like temperatures above your limit. Checks [Open-Meteo](https://open-meteo.com/) every 15 minutes. Best Match, ECMWF and GFS are model estimates, not home sensors. Any estimate above the limit triggers a heat alert; missing models block the all-clear. The cooling forecast requires two consecutive hourly points within the limit across all three feeds.
+
+Use `~/heatwatch/setup.sh reading` to enter your own temperature for 30 minutes. This previews immediately; the running service checks it on its next cycle. A blank entry clears it. Local readings can raise an alert but never suppress a hotter estimate.
 
 ## Ubuntu Server (Python 3.9+, systemd)
 

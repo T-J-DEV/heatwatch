@@ -1,4 +1,5 @@
-import json, time, sys, re, os
+import json, time, sys, re, math
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -13,33 +14,73 @@ def request(url, payload=None):
     with urlopen(req, timeout=25) as response:
         return json.load(response)
 
-def assess(data, limit, zone):
-    c, h = data['current'], data['hourly']
-    now = c['time']
-    if abs(time.time()-now)>2700:
-        raise ValueError('Stale weather')
-    air, feel = c['temperature_2m'], c['apparent_temperature']
-    future = [(t,max(a,b)) for t,a,b in zip(h['time'],h['temperature_2m'],h['apparent_temperature']) if t>now]
-    if not future: raise ValueError('Missing forecast')
-    clock = lambda t: datetime.fromtimestamp(t,ZoneInfo(zone)).strftime('%a %H:%M')
-    status = f'{air}°C · feels like {feel}°C · {clock(now)}'
-    if max(air,feel)>limit:
-        cool = next((clock(t) for t,v in future if v<=limit),None)
-        return 'hot', status + (f' · Forecast back to ≤{limit}°C around {cool}' if cool else '')
-    if future[0][1]>limit and future[0][0]-now<=3600:
-        return 'warning', status + f' · Above {limit}°C forecast by {clock(future[0][0])}'
-    return 'cool',status
+MODELS = {'Best match':'', 'ECMWF':'&models=ecmwf_ifs025', 'GFS':'&models=gfs_global'}
+READING = ROOT/'reading.json'
+
+def local_reading(cfg):
+    if READING.exists():
+        record=json.loads(READING.read_text())
+        if record['town']==cfg and 0 <= time.time()-record['time'] < 1800:
+            return record['value']
+
+def compare(rows, cfg, local):
+    limit=cfg['limit']
+    now=max(row['current']['time'] for row in rows.values())
+    clock=lambda t: datetime.fromtimestamp(t,ZoneInfo(cfg['timezone'])).strftime('%a %H:%M')
+    lines=[]
+    hot=local is not None and local>limit
+    if local is not None: lines.append(f'Local report: {local:g}°C (manual)')
+    forecasts=[]
+    for label,row in rows.items():
+        c,h=row['current'],row['hourly']
+        air,feel=c['temperature_2m'],c['apparent_temperature']
+        lines.append(f"{label} · {clock(c['time'])}: {air}°C, feels {feel}°C")
+        hot |= max(air,feel)>limit
+        forecasts.append({t:max(a,b) for t,a,b in zip(h['time'],h['temperature_2m'],h['apparent_temperature']) if t>now and a is not None and b is not None})
+    common=sorted(set.intersection(*(set(f) for f in forecasts)))
+    if len(rows)<len(MODELS): lines.append('Partial data — no all-clear')
+    warning=any(v>limit for f in forecasts for t,v in f.items() if t<=now+3600)
+    state='hot' if hot else 'warning' if warning else 'cool'
+    if state=='cool' and (len(rows)<len(MODELS) or not common or common[0]>now+3600): state='unknown'
+    if warning and not hot: lines.append('Above limit forecast within an hour')
+    if hot and len(rows)==len(MODELS):
+        for t in common:
+            if t+3600 in common and all(max(f[t],f[t+3600])<=limit for f in forecasts):
+                lines.append(f'Models forecast two readings within limit from {clock(t)}')
+                break
+    return state,'\n'.join(lines)
 
 def main():
     cfg=json.loads((ROOT/'town.json').read_text())
+    if '--reading' in sys.argv:
+        value=sys.argv[2]
+        if not value:
+            READING.unlink(missing_ok=True)
+        else:
+            temp=float(value)
+            if not -90<=temp<=65: raise ValueError('Temperature out of range')
+            tmp=READING.with_suffix('.tmp')
+            tmp.write_text(json.dumps(dict(value=temp,time=time.time(),town=cfg)))
+            tmp.replace(READING)
+        sys.argv.append('--preview')
     fields='temperature_2m,apparent_temperature'
     query=urlencode(dict(latitude=cfg['latitude'],longitude=cfg['longitude'],current=fields,hourly=fields,forecast_hours=25,timeformat='unixtime'),safe=',')
-    state, detail=assess(request('https://api.open-meteo.com/v1/forecast?'+query),cfg['limit'],cfg['timezone'])
+    def fetch(label):
+        try:
+            row=request('https://api.open-meteo.com/v1/forecast?'+query+MODELS[label])
+            c=row['current']
+            if abs(time.time()-c['time'])<=2700 and all(math.isfinite(c[k]) for k in fields.split(',')) and row['hourly']['time']:
+                return row
+        except (OSError,ValueError,KeyError,TypeError): pass
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        rows={k:v for k,v in zip(MODELS,pool.map(fetch,MODELS)) if v}
+    if not rows: raise ValueError('No current estimates')
+    state,detail=compare(rows,cfg,local_reading(cfg))
     path=ROOT/'state.json'
     old=json.loads(path.read_text()) if path.exists() else {}
     prev=old.get('state') if old.get('town')==cfg else None
-    title={'hot':'🔴 Above limit','warning':'🟠 Heat approaching','cool':'🟢 Within limit'}[state]
-    text=f"{title} · {cfg['name']} · {cfg['limit']}°C limit\n{detail} (Open-Meteo)"
+    title={'unknown':'⚪ Incomplete estimates','hot':'🔴 Above limit','warning':'🟠 Heat approaching','cool':'🟢 Within limit'}[state]
+    text=f"{title} · {cfg['name']} · {cfg['limit']}°C limit\nOpen-Meteo estimates\n{detail}"
     print(text,flush=True)
     if '--preview' in sys.argv: return
     hook=(sys.stdin.readline() if '--stdin' in sys.argv else (ROOT/'.webhook').read_text()).strip()

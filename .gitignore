@@ -1,6 +1,7 @@
 .webhook
 .hook.*
 state.*
+reading.*
 town.json
 __pycache__/
 .env*
